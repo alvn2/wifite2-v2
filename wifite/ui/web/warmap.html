@@ -1,0 +1,706 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wifite2 — Wardriving Heatmap</title>
+    <!-- Leaflet.js — open source map library (loads from CDN OR LOCAL cache) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <style>
+        :root {
+            --bg: #0a0c10;
+            --bg2: #111420;
+            --card: #141824;
+            --border: rgba(99, 102, 241, .2);
+            --accent: #6366f1;
+            --green: #10b981;
+            --yellow: #f59e0b;
+            --red: #ef4444;
+            --cyan: #06b6d4;
+            --text: #e2e8f0;
+            --text2: #94a3b8;
+        }
+
+        *,
+        *::before,
+        *::after {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        html,
+        body {
+            height: 100%;
+            font-family: 'Segoe UI', system-ui, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            overflow: hidden;
+        }
+
+        /* ── Layout ── */
+        .app {
+            display: grid;
+            grid-template-rows: 52px 1fr;
+            height: 100vh;
+        }
+
+        /* ── Header ── */
+        header {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 0 16px;
+            background: var(--bg2);
+            border-bottom: 1px solid var(--border);
+            z-index: 1000;
+            position: relative;
+        }
+
+        .logo {
+            font-size: .95rem;
+            font-weight: 700;
+            letter-spacing: 2px;
+            color: var(--accent);
+        }
+
+        .logo em {
+            color: var(--text);
+            font-style: normal;
+        }
+
+        .badge {
+            padding: 2px 9px;
+            border-radius: 99px;
+            font-size: 10px;
+            font-weight: 700;
+            background: rgba(99, 102, 241, .15);
+            color: var(--accent);
+            border: 1px solid var(--accent);
+            letter-spacing: 1px;
+        }
+
+        .spacer {
+            flex: 1;
+        }
+
+        .stats {
+            display: flex;
+            gap: 20px;
+        }
+
+        .stat {
+            text-align: center;
+        }
+
+        .stat-v {
+            font-size: 1.1rem;
+            font-weight: 700;
+            color: var(--accent);
+        }
+
+        .stat-v.green {
+            color: var(--green);
+        }
+
+        .stat-l {
+            font-size: 9px;
+            color: var(--text2);
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        /* ── Main ── */
+        .main {
+            display: grid;
+            grid-template-columns: 300px 1fr;
+            overflow: hidden;
+        }
+
+        /* ── Sidebar ── */
+        .sidebar {
+            display: flex;
+            flex-direction: column;
+            background: var(--bg2);
+            border-right: 1px solid var(--border);
+            overflow: hidden;
+        }
+
+        .sidebar-header {
+            padding: 10px 14px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            color: var(--text2);
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .sidebar-body {
+            flex: 1;
+            overflow-y: auto;
+        }
+
+        ::-webkit-scrollbar {
+            width: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: var(--accent);
+            border-radius: 2px;
+        }
+
+        /* Filter bar */
+        .filter-bar {
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--border);
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+
+        .filter-btn {
+            padding: 3px 10px;
+            border-radius: 99px;
+            border: 1px solid var(--border);
+            background: transparent;
+            color: var(--text2);
+            font-size: 10px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all .15s;
+            letter-spacing: .5px;
+        }
+
+        .filter-btn.active {
+            background: var(--accent);
+            color: #fff;
+            border-color: var(--accent);
+        }
+
+        .filter-btn:hover:not(.active) {
+            border-color: var(--accent);
+            color: var(--accent);
+        }
+
+        /* Network list items */
+        .net-item {
+            padding: 10px 14px;
+            border-bottom: 1px solid rgba(255, 255, 255, .04);
+            cursor: pointer;
+            transition: background .12s;
+        }
+
+        .net-item:hover {
+            background: rgba(99, 102, 241, .08);
+        }
+
+        .net-item.selected {
+            background: rgba(99, 102, 241, .15);
+            border-left: 2px solid var(--accent);
+        }
+
+        .net-essid {
+            font-size: .85rem;
+            font-weight: 600;
+            color: var(--text);
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .net-meta {
+            display: flex;
+            gap: 10px;
+            margin-top: 3px;
+        }
+
+        .net-enc {
+            font-size: 10px;
+            font-weight: 700;
+            padding: 1px 6px;
+            border-radius: 99px;
+        }
+
+        .enc-wpa3 {
+            background: rgba(99, 102, 241, .25);
+            color: #a5b4fc;
+        }
+
+        .enc-wpa2 {
+            background: rgba(6, 182, 212, .2);
+            color: var(--cyan);
+        }
+
+        .enc-wpa {
+            background: rgba(245, 158, 11, .2);
+            color: var(--yellow);
+        }
+
+        .enc-wep {
+            background: rgba(239, 68, 68, .2);
+            color: var(--red);
+        }
+
+        .enc-open {
+            background: rgba(239, 68, 68, .4);
+            color: var(--red);
+        }
+
+        .net-sig {
+            font-size: 10px;
+            color: var(--text2);
+        }
+
+        .net-badge-cracked {
+            font-size: 9px;
+            background: rgba(16, 185, 129, .25);
+            color: var(--green);
+            padding: 1px 5px;
+            border-radius: 99px;
+            font-weight: 700;
+        }
+
+        .net-gps {
+            font-size: 9px;
+            color: var(--text2);
+            opacity: .6;
+            margin-top: 2px;
+        }
+
+        /* ── Map ── */
+        #map {
+            flex: 1;
+            position: relative;
+        }
+
+        .leaflet-container {
+            background: #0d0f18 !important;
+        }
+
+        /* Popup override — dark theme */
+        .leaflet-popup-content-wrapper {
+            background: var(--card);
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            box-shadow: 0 4px 20px rgba(0, 0, 0, .5);
+        }
+
+        .leaflet-popup-tip {
+            background: var(--card);
+        }
+
+        .popup-essid {
+            font-weight: 700;
+            font-size: .95rem;
+            margin-bottom: 6px;
+        }
+
+        .popup-row {
+            display: flex;
+            justify-content: space-between;
+            font-size: 12px;
+            padding: 2px 0;
+            border-bottom: 1px solid rgba(255, 255, 255, .06);
+        }
+
+        .popup-row:last-child {
+            border: none;
+        }
+
+        .popup-key {
+            color: var(--text2);
+        }
+
+        .popup-val {
+            color: var(--text);
+            font-weight: 500;
+        }
+
+        .popup-pw {
+            color: var(--green);
+            font-family: monospace;
+            font-weight: 700;
+        }
+
+        /* Legend */
+        .legend {
+            position: absolute;
+            bottom: 24px;
+            right: 12px;
+            z-index: 500;
+            background: rgba(10, 12, 16, .9);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 14px;
+            font-size: 11px;
+            backdrop-filter: blur(8px);
+        }
+
+        .legend-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            margin-bottom: 4px;
+        }
+
+        .legend-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+
+        .legend-label {
+            color: var(--text2);
+        }
+
+        /* GPS indicator */
+        .gps-indicator {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 500;
+            background: rgba(10, 12, 16, .9);
+            border: 1px solid var(--border);
+            border-radius: 99px;
+            padding: 4px 12px;
+            font-size: 11px;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            backdrop-filter: blur(8px);
+        }
+
+        .gps-dot {
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: var(--green);
+            animation: pulse 2s infinite;
+        }
+
+        .gps-dot.no-fix {
+            background: var(--red);
+            animation: none;
+        }
+
+        @keyframes pulse {
+
+            0%,
+            100% {
+                opacity: 1
+            }
+
+            50% {
+                opacity: .3
+            }
+        }
+
+        /* Export btn */
+        .export-btn {
+            padding: 6px 14px;
+            background: rgba(99, 102, 241, .15);
+            border: 1px solid var(--accent);
+            color: var(--accent);
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all .15s;
+        }
+
+        .export-btn:hover {
+            background: rgba(99, 102, 241, .3);
+        }
+
+        @media(max-width:640px) {
+            .main {
+                grid-template-columns: 1fr;
+            }
+
+            .sidebar {
+                display: none;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <div class="app">
+        <header>
+            <div class="logo">WIFITE<em>2</em></div>
+            <div class="badge">WARMAP</div>
+            <div class="stats">
+                <div class="stat">
+                    <div class="stat-v" id="s-total">0</div>
+                    <div class="stat-l">Networks</div>
+                </div>
+                <div class="stat">
+                    <div class="stat-v" id="s-cracked" style="color:var(--green)">0</div>
+                    <div class="stat-l">Cracked</div>
+                </div>
+                <div class="stat">
+                    <div class="stat-v" id="s-open" style="color:var(--red)">0</div>
+                    <div class="stat-l">Open</div>
+                </div>
+                <div class="stat">
+                    <div class="stat-v" id="s-mapped">0</div>
+                    <div class="stat-l">Mapped</div>
+                </div>
+            </div>
+            <div class="spacer"></div>
+            <button class="export-btn" onclick="exportKML()">⬇ KML</button>
+            <button class="export-btn" style="margin-left:6px" onclick="exportCSV()">⬇ CSV</button>
+        </header>
+
+        <div class="main">
+            <!-- Sidebar -->
+            <div class="sidebar">
+                <div class="sidebar-header">
+                    📡 Networks
+                    <span style="margin-left:auto;font-size:10px;color:var(--accent)" id="filter-label">All</span>
+                </div>
+                <div class="filter-bar">
+                    <button class="filter-btn active" onclick="setFilter('all',this)">ALL</button>
+                    <button class="filter-btn" onclick="setFilter('cracked',this)">🔑 CRACKED</button>
+                    <button class="filter-btn" onclick="setFilter('open',this)">🔓 OPEN</button>
+                    <button class="filter-btn" onclick="setFilter('wpa3',this)">WPA3</button>
+                    <button class="filter-btn" onclick="setFilter('gps',this)">📍 GPS</button>
+                </div>
+                <div class="sidebar-body" id="net-list"></div>
+            </div>
+
+            <!-- Map -->
+            <div style="position:relative;flex:1">
+                <div id="map" style="width:100%;height:100%"></div>
+                <div class="gps-indicator">
+                    <div class="gps-dot" id="gps-dot"></div>
+                    <span id="gps-text">No GPS fix</span>
+                </div>
+                <div class="legend">
+                    <div class="legend-row">
+                        <div class="legend-dot" style="background:#10b981"></div>
+                        <div class="legend-label">Cracked 🔑</div>
+                    </div>
+                    <div class="legend-row">
+                        <div class="legend-dot" style="background:#ef4444"></div>
+                        <div class="legend-label">Open</div>
+                    </div>
+                    <div class="legend-row">
+                        <div class="legend-dot" style="background:#f59e0b"></div>
+                        <div class="legend-label">WEP</div>
+                    </div>
+                    <div class="legend-row">
+                        <div class="legend-dot" style="background:#06b6d4"></div>
+                        <div class="legend-label">WPA2</div>
+                    </div>
+                    <div class="legend-row">
+                        <div class="legend-dot" style="background:#6366f1"></div>
+                        <div class="legend-label">WPA3</div>
+                    </div>
+                    <div class="legend-row">
+                        <div class="legend-dot" style="background:#94a3b8"></div>
+                        <div class="legend-label">WPA</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // ─── Map setup ────────────────────────────────────────────────────────────────
+        const map = L.map('map', { zoomControl: true, attributionControl: false }).setView([0, 0], 13);
+
+        // Dark tile layer (CartoDB dark matter — no API key needed)
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+            attribution: '©OpenStreetMap contributors, ©CartoDB',
+            subdomains: 'abcd', maxZoom: 20
+        }).addTo(map);
+
+        // ─── State ────────────────────────────────────────────────────────────────────
+        let allNetworks = [];
+        let markers = {};
+        let activeFilter = 'all';
+        let selectedBssid = null;
+        let hasFitBounds = false;
+
+        // ─── Marker colors ────────────────────────────────────────────────────────────
+        function markerColor(net) {
+            if (net.cracked) return '#10b981';  // green
+            const enc = (net.encryption || '').toUpperCase();
+            if (enc === 'OPN' || enc === 'OPEN') return '#ef4444';  // red
+            if (enc.includes('WEP')) return '#f59e0b';  // yellow
+            if (enc.includes('WPA3')) return '#6366f1';  // purple
+            if (enc.includes('WPA2')) return '#06b6d4';  // cyan
+            return '#94a3b8';                                             // grey
+        }
+
+        function encClass(enc) {
+            enc = (enc || '').toUpperCase();
+            if (enc.includes('WPA3')) return 'enc-wpa3';
+            if (enc.includes('WPA2')) return 'enc-wpa2';
+            if (enc.includes('WPA')) return 'enc-wpa';
+            if (enc.includes('WEP')) return 'enc-wep';
+            return 'enc-open';
+        }
+
+        function makeIcon(net) {
+            const color = markerColor(net);
+            const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='20' height='28' viewBox='0 0 20 28'>
+    <ellipse cx='10' cy='10' rx='9' ry='9' fill='${color}' fill-opacity='.25' stroke='${color}' stroke-width='2'/>
+    <circle cx='10' cy='10' r='4' fill='${color}'/>
+    <line x1='10' y1='19' x2='10' y2='27' stroke='${color}' stroke-width='2'/>
+  </svg>`;
+            return L.divIcon({ html: svg, iconSize: [20, 28], iconAnchor: [10, 27], popupAnchor: [0, -26], className: '' });
+        }
+
+        // ─── Popup content ────────────────────────────────────────────────────────────
+        function makePopup(net) {
+            const rows = [
+                ['BSSID', net.bssid || '?'],
+                ['Encryption', net.encryption || '?'],
+                ['Channel', net.channel || '?'],
+                ['Signal', (net.signal || '?') + ' dBm'],
+                ['Clients', net.clients || '?'],
+                ['WPS', net.wps || 'N/A'],
+                ['First seen', (net.first_seen || '').replace('T', ' ').slice(0, 16)],
+            ];
+            let html = `<div class='popup-essid'>${esc(net.essid || '<Hidden>')}</div>`;
+            html += rows.map(([k, v]) => `<div class='popup-row'><span class='popup-key'>${k}</span><span class='popup-val'>${esc(v)}</span></div>`).join('');
+            if (net.cracked && net.password) {
+                html += `<div class='popup-row' style='margin-top:6px;background:rgba(16,185,129,.1);padding:4px;border-radius:6px'>
+      <span class='popup-key'>🔑 Password</span>
+      <span class='popup-pw'>${esc(net.password)}</span>
+    </div>`;
+            }
+            if (net.lat && net.lon) {
+                html += `<div style='font-size:10px;color:#94a3b8;margin-top:6px'>${net.lat.toFixed(5)}, ${net.lon.toFixed(5)}</div>`;
+            }
+            return html;
+        }
+
+        // ─── Render ───────────────────────────────────────────────────────────────────
+        function renderMap(networks) {
+            // Add/update markers for networks with GPS
+            const withGPS = networks.filter(n => n.lat && n.lon && Math.abs(n.lat) > 0.0001);
+
+            withGPS.forEach(net => {
+                if (markers[net.bssid]) {
+                    markers[net.bssid].setIcon(makeIcon(net));
+                    markers[net.bssid].setPopupContent(makePopup(net));
+                } else {
+                    const m = L.marker([net.lat, net.lon], { icon: makeIcon(net) })
+                        .bindPopup(makePopup(net), { maxWidth: 280 })
+                        .on('click', () => selectNetwork(net.bssid));
+                    m.addTo(map);
+                    markers[net.bssid] = m;
+                }
+            });
+
+            // Fit bounds on first load
+            if (!hasFitBounds && withGPS.length > 0) {
+                const bounds = withGPS.map(n => [n.lat, n.lon]);
+                map.fitBounds(bounds, { padding: [40, 40], maxZoom: 16 });
+                hasFitBounds = true;
+            }
+        }
+
+        function renderSidebar(networks) {
+            const filtered = applyFilter(networks);
+            const list = document.getElementById('net-list');
+
+            if (!filtered.length) {
+                list.innerHTML = '<div style="padding:20px;text-align:center;color:#475569;font-size:12px">No networks match filter</div>';
+                return;
+            }
+
+            list.innerHTML = filtered.map(n => {
+                const gpsText = (n.lat && n.lon) ? `${n.lat.toFixed(4)},${n.lon.toFixed(4)}` : 'No GPS';
+                return `<div class='net-item ${n.bssid === selectedBssid ? "selected" : ""}' onclick='selectNetwork("${n.bssid}")'
+                 data-bssid='${n.bssid}'>
+      <div class='net-essid'>${esc(n.essid || '<Hidden>')}</div>
+      <div class='net-meta'>
+        <span class='net-enc ${encClass(n.encryption)}'>${esc(n.encryption || '?')}</span>
+        <span class='net-sig'>${n.signal || '?'}dBm</span>
+        ${n.cracked ? "<span class='net-badge-cracked'>🔑 CRACKED</span>" : ''}
+      </div>
+      <div class='net-gps'>📍 ${gpsText}</div>
+    </div>`;
+            }).join('');
+        }
+
+        function updateStats(networks) {
+            document.getElementById('s-total').textContent = networks.length;
+            document.getElementById('s-cracked').textContent = networks.filter(n => n.cracked).length;
+            document.getElementById('s-open').textContent = networks.filter(n => (n.encryption || '').toUpperCase().includes('OPN') || n.encryption === 'Open').length;
+            document.getElementById('s-mapped').textContent = networks.filter(n => n.lat && n.lon).length;
+        }
+
+        // ─── Filter ───────────────────────────────────────────────────────────────────
+        function applyFilter(networks) {
+            switch (activeFilter) {
+                case 'cracked': return networks.filter(n => n.cracked);
+                case 'open': return networks.filter(n => (n.encryption || '').toUpperCase().includes('OPN'));
+                case 'wpa3': return networks.filter(n => (n.encryption || '').includes('WPA3'));
+                case 'gps': return networks.filter(n => n.lat && n.lon);
+                default: return networks;
+            }
+        }
+
+        function setFilter(f, btn) {
+            activeFilter = f;
+            document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            document.getElementById('filter-label').textContent = btn.textContent;
+            renderSidebar(allNetworks);
+        }
+
+        // ─── Selection ────────────────────────────────────────────────────────────────
+        function selectNetwork(bssid) {
+            selectedBssid = bssid;
+            const net = allNetworks.find(n => n.bssid === bssid);
+            renderSidebar(allNetworks);
+            if (net && net.lat && net.lon && markers[bssid]) {
+                map.setView([net.lat, net.lon], 17, { animate: true });
+                markers[bssid].openPopup();
+            }
+        }
+
+        // ─── Data fetching ────────────────────────────────────────────────────────────
+        async function fetchNetworks() {
+            try {
+                const resp = await fetch('/api/networks');
+                if (!resp.ok) return;
+                const data = await resp.json();
+                allNetworks = data.networks || [];
+                renderMap(allNetworks);
+                renderSidebar(allNetworks);
+                updateStats(allNetworks);
+            } catch (e) {
+                // API not available — show demo mode
+            }
+        }
+
+        // ─── Export ───────────────────────────────────────────────────────────────────
+        function exportKML() { window.location.href = '/api/export/kml'; }
+        function exportCSV() { window.location.href = '/api/export/csv'; }
+
+        // ─── Utilities ────────────────────────────────────────────────────────────────
+        function esc(s) {
+            return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        // ─── Init ─────────────────────────────────────────────────────────────────────
+        fetchNetworks();
+        setInterval(fetchNetworks, 5000);  // Refresh every 5 seconds
+    </script>
+</body>
+
+</html>

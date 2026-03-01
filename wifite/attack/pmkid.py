@@ -426,46 +426,55 @@ class AttackPMKID(Attack):
 
     def crack_pmkid_file(self, pmkid_file):
         """
-        Runs hashcat containing PMKID hash (*.22000).
-        If cracked, saves results in self.crack_result
-        Returns:
-            True if cracked, False otherwise.
+        Crack a PMKID hash file using the multi-stage cracking pipeline:
+          Stage 0 — Quick-crack: ESSID + vendor defaults (fast)
+          Stages 1-3 — Hashcat: wordlist → rules → masks
+        Returns True if cracked, False otherwise.
         """
         log_info('AttackPMKID', f'Starting PMKID crack for {self.target.essid} ({self.target.bssid})')
-        log_debug('AttackPMKID', f'PMKID file: {pmkid_file}')
 
-        # Check that wordlist exists before cracking.
-        if Configuration.wordlist is None:
-            log_warning('AttackPMKID', 'PMKID crack skipped: no wordlist specified')
+        if self.view:
+            self.view.set_attack_type('PMKID Crack')
+            self.view.add_log('Starting multi-stage PMKID crack...')
+
+        # Validate wordlist before spending time on it
+        from ..util.smart_crack import SmartCrack
+        if Configuration.wordlist is not None:
+            valid, reason = SmartCrack.validate_wordlist(Configuration.wordlist)
+            if not valid:
+                Color.pl('{!} {O}Wordlist issue: {R}%s{O} — falling back to masks{W}' % reason)
+                if self.view:
+                    self.view.add_log(f'Wordlist issue: {reason}')
+        elif Configuration.wordlist is None:
+            Color.pl('{!} {O}No wordlist set — masks+quick-crack only (use {C}--dict{O} for more power){W}')
             if self.view:
-                self.view.add_log("No wordlist specified - skipping crack")
-            Color.pl('\n{!} {O}Not cracking PMKID because there is no {R}wordlist{O} (re-run with {C}--dict{O})')
+                self.view.add_log('No wordlist — masks only mode')
 
-            Color.pl('{!} {O}Run Wifite with the {R}--crack{O} and {R}--dict{O} options to try again.')
+        # ── Stage 0: Quick-crack (ESSID + vendor defaults) ────────────────────
+        Color.clear_entire_line()
+        Color.pattack('PMKID', self.target, 'CRACK', '[Stage 0/3] Quick-crack: ESSID + vendor defaults...')
+        key = SmartCrack.quick_crack(
+            pmkid_file, '22000',
+            self.target.essid, self.target.bssid,
+            show_command=Configuration.verbose > 1
+        )
 
-            key = None
-        else:
-            log_info('AttackPMKID', f'Using wordlist: {Configuration.wordlist}')
-            if self.view:
-                self.view.set_attack_type("PMKID Crack")
-                self.view.add_log(f"Starting PMKID crack with wordlist: {Configuration.wordlist}")
-                self.view.add_log("Running hashcat...")
-
+        # ── Stages 1-3: Full hashcat pipeline (wordlist → rules → masks) ──────
+        if not key:
             Color.clear_entire_line()
-            Color.pattack('PMKID', self.target, 'CRACK', 'Cracking PMKID using {C}%s{W} ...\n' % Configuration.wordlist)
-            key = Hashcat.crack_pmkid(pmkid_file)
+            Color.pattack('PMKID', self.target, 'CRACK', 'Running full cracking pipeline...\n')
+            key = Hashcat.crack_pmkid(pmkid_file, verbose=Configuration.verbose > 1)
 
         if key is not None:
-            log_info('AttackPMKID', f'PMKID cracked successfully! Password: {key}')
+            log_info('AttackPMKID', f'PMKID cracked! Password: {key}')
             return self._extracted_from_crack_pmkid_file_31(key, pmkid_file)
-        # Failed to crack.
-        if Configuration.wordlist is not None:
-            log_warning('AttackPMKID', 'PMKID crack failed: passphrase not found in wordlist')
-            if self.view:
-                self.view.add_log("Failed to crack PMKID - passphrase not in wordlist")
-            Color.clear_entire_line()
-            Color.pattack('PMKID', self.target, '{R}CRACK',
-                          '{R}Failed {O}Passphrase not found in dictionary.\n')
+
+        log_warning('AttackPMKID', 'PMKID crack failed: passphrase not found in any stage')
+        if self.view:
+            self.view.add_log('Cracking failed — all stages exhausted')
+        Color.clear_entire_line()
+        Color.pattack('PMKID', self.target, '{R}CRACK',
+                      '{R}Failed{O} — passphrase not found in wordlist, rules, or masks.\n')
         return False
 
     # TODO Rename this here and in `crack_pmkid_file`

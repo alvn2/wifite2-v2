@@ -10,6 +10,46 @@ import os
 
 hccapx_autoremove = False  # change this to True if you want the hccapx files to be automatically removed
 
+# ─── Hashcat rule files (tried in order during rule-based cracking) ──────────
+# These ship with hashcat at /usr/share/hashcat/rules/ on Kali/Parrot/Ubuntu.
+# The tool gracefully skips any rule file that doesn't exist on disk.
+HASHCAT_RULE_FILES = [
+    '/usr/share/hashcat/rules/best64.rule',          # ~64 best transformations (fastest)
+    '/usr/share/hashcat/rules/rockyou-30000.rule',   # 30 000 rules derived from rockyou
+    '/usr/share/hashcat/rules/d3ad0ne.rule',         # Classic combination rules
+    '/usr/share/hashcat/rules/dive.rule',            # Deep password mutation
+    '/usr/share/hashcat/rules/toggles5.rule',        # Case toggling
+    '/usr/share/hashcat/rules/leetspeak.rule',       # a→4, e→3, o→0, etc.
+    # Also check local project wordlists directory
+    os.path.join(os.path.dirname(__file__), '../../rules/best64.rule'),
+    os.path.join(os.path.dirname(__file__), '../../rules/custom.rule'),
+]
+
+# ─── Common WPA mask patterns ─────────────────────────────────────────────────
+# Ordered from fastest to slowest. A GPU can test billions/sec for short masks.
+WPA_MASKS = [
+    # Pure numeric (fastest — ISP defaults, many cheap routers)
+    ('8-digit numeric',         '?d?d?d?d?d?d?d?d'),
+    ('10-digit numeric',        '?d?d?d?d?d?d?d?d?d?d'),
+    ('12-digit numeric',        '?d?d?d?d?d?d?d?d?d?d?d?d'),
+    ('9-digit numeric',         '?d?d?d?d?d?d?d?d?d'),
+    # Alphanumeric patterns (common ISP-generated passwords)
+    ('8-char lower+digit',      '?l?l?l?l?l?l?l?d'),
+    ('8-char lower',            '?l?l?l?l?l?l?l?l'),
+    ('8-char upper+lower+digit','?u?l?l?l?l?l?l?d'),
+    ('9-char lower+digit',      '?l?l?l?l?l?l?l?l?d'),
+    ('10-char lower',           '?l?l?l?l?l?l?l?l?l?l'),
+    # Mixed case patterns (user-set passwords)
+    ('8-char any',              '?a?a?a?a?a?a?a?a'),
+    ('9-char any',              '?a?a?a?a?a?a?a?a?a'),
+    # Common prefix+number patterns
+    ('4-lower+4-digit',         '?l?l?l?l?d?d?d?d'),
+    ('5-lower+3-digit',         '?l?l?l?l?l?d?d?d'),
+    ('upper+7-lower',           '?u?l?l?l?l?l?l?l'),
+    ('upper+6-lower+digit',     '?u?l?l?l?l?l?l?d'),
+    ('upper+5-lower+2-digit',   '?u?l?l?l?l?l?d?d'),
+]
+
 
 class Hashcat(Dependency):
     dependency_required = False
@@ -18,80 +58,151 @@ class Hashcat(Dependency):
 
     @staticmethod
     def should_use_force():
+        """Returns True if --force flag is needed (no hardware GPU or broken driver)."""
         command = ['hashcat', '-I']
-        stderr = Process(command).stderr()
-        return 'No devices found/left' or 'Unstable OpenCL driver detected!' in stderr
+        try:
+            stderr = Process(command).stderr()
+            # BUG FIX: original code was: 'string' or <bool> which always returns
+            # the string (truthy), so --force was always added. Fixed below:
+            return ('No devices found/left' in stderr or
+                    'Unstable OpenCL driver detected!' in stderr)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _parse_hashcat_key(stdout):
+        """Extract cracked password from hashcat output. Returns key string or None."""
+        if ':' not in stdout:
+            return None
+        for line in stdout.strip().split('\n'):
+            if ':' not in line:
+                continue
+            if line.startswith('The plugin') or 'hashcat.net' in line:
+                continue
+            parts = line.split(':')
+            if len(parts) >= 2:
+                key = parts[-1].strip()
+                if key and 8 <= len(key) <= 63:  # Valid WPA password length
+                    return key
+        return None
+
+    @staticmethod
+    def _build_base_command(hashcat_mode, hash_file, attack_mode='0', extra_args=None):
+        """Build base hashcat command with GPU workload profile."""
+        use_force = Hashcat.should_use_force()
+        cmd = [
+            'hashcat',
+            '--quiet',
+            '-m', hashcat_mode,
+            '-a', attack_mode,
+            '-w', '4',                             # Max workload profile (uses full GPU)
+            '--optimized-kernel-execute-length',   # Kernel optimization for speed
+            hash_file,
+        ]
+        if use_force:
+            cmd.append('--force')
+        if extra_args:
+            cmd.extend(extra_args)
+        return cmd
+
+    @staticmethod
+    def _run_hashcat_and_parse(command, show_command=False):
+        """
+        Run a hashcat command, then run with --show if it returns nothing.
+        Returns cracked key string or None.
+        """
+        for extra in ([], ['--show']):
+            cmd = command + extra
+            if show_command:
+                Color.pl('{+} {D}Running: {W}{P}%s{W}' % ' '.join(cmd))
+            process = Process(cmd)
+            stdout, stderr = process.get_output()
+            if 'No hashes loaded' in stdout or 'No hashes loaded' in stderr:
+                return None  # Invalid hash file — no point retrying
+            key = Hashcat._parse_hashcat_key(stdout)
+            if key:
+                return key
+        return None
 
     @staticmethod
     def crack_handshake(handshake_obj, target_is_wpa3_sae, show_command=False):
         """
-        Cracks a handshake.
-        handshake_obj: A Handshake object (should have .capfile attribute)
-        target_is_wpa3_sae: Boolean indicating if the target uses WPA3-SAE
+        Cracks a WPA/WPA2/WPA3 handshake using a multi-stage pipeline:
+          Stage 1 — Plain wordlist (fast, catches obvious passwords)
+          Stage 2 — Rule-based mutations (best64, rockyou-30000, dive, etc.)
+          Stage 3 — Mask attack (numeric/alphanumeric patterns)
+          Stage 4 — aircrack-ng fallback if hash file generation failed
         """
-        hash_file = HcxPcapngTool.generate_hash_file(handshake_obj, target_is_wpa3_sae, show_command=show_command)
+        hash_file = HcxPcapngTool.generate_hash_file(
+            handshake_obj, target_is_wpa3_sae, show_command=show_command
+        )
 
-        # If hash file generation failed due to capture quality, fall back to aircrack-ng
+        # If hash file generation failed, fall back to aircrack-ng
         if hash_file is None:
-            Color.pl('{!} {O}Falling back to aircrack-ng for cracking{W}')
+            Color.pl('{!} {O}Hash generation failed — falling back to aircrack-ng{W}')
             from .aircrack import Aircrack
             return Aircrack.crack_handshake(handshake_obj, show_command=show_command)
 
+        hashcat_mode = '22000'
+        file_type_msg = 'WPA3-SAE' if target_is_wpa3_sae else 'WPA/WPA2'
+
         key = None
         try:
-            # Mode 22000 supports both WPA/WPA2 and WPA3-SAE (WPA-PBKDF2-PMKID+EAPOL)
-            hashcat_mode = '22000'
-            file_type_msg = "WPA3-SAE hash" if target_is_wpa3_sae else "WPA/WPA2 hash"
+            # ── Stage 1: Plain wordlist ─────────────────────────────────────
+            if Configuration.wordlist and os.path.exists(Configuration.wordlist):
+                Color.pl(f'{{+}} {{C}}[Stage 1/3] Wordlist attack on {file_type_msg} hash...{{W}}')
+                cmd = Hashcat._build_base_command(hashcat_mode, hash_file,
+                                                  extra_args=[Configuration.wordlist])
+                key = Hashcat._run_hashcat_and_parse(cmd, show_command)
+                if key:
+                    return key
+                Color.pl('{!} {O}Wordlist exhausted — moving to rule-based attack{W}')
 
-            Color.pl(f"{{+}} {{C}}Attempting to crack {file_type_msg} using Hashcat mode {hashcat_mode}{{W}}")
+                # ── Stage 2: Rule-based mutations ───────────────────────────
+                Color.pl('{+} {C}[Stage 2/3] Rule-based attack (mutations)...{W}')
+                for rule_file in HASHCAT_RULE_FILES:
+                    rule_path = os.path.normpath(rule_file)
+                    if not os.path.exists(rule_path):
+                        continue
+                    rule_name = os.path.basename(rule_path)
+                    Color.pl(f'{{+}} {{C}}  Applying rules: {{G}}{rule_name}{{W}}')
+                    cmd = Hashcat._build_base_command(
+                        hashcat_mode, hash_file,
+                        extra_args=['-r', rule_path, Configuration.wordlist]
+                    )
+                    key = Hashcat._run_hashcat_and_parse(cmd, show_command)
+                    if key:
+                        Color.pl(f'{{+}} {{G}}Password found via rules ({rule_name})!{{W}}')
+                        return key
 
-            # Crack hash_file
-            for additional_arg in ([], ['--show']):
-                command = [
-                    'hashcat',
-                    '--quiet',
-                    '-m', hashcat_mode,
-                    hash_file,
-                    Configuration.wordlist
-                ]
-                if Hashcat.should_use_force():
-                    command.append('--force')
-                command.extend(additional_arg)
-                if show_command:
-                    Color.pl(f'{{+}} {{D}}Running: {{W}}{{P}}{" ".join(command)}{{W}}')
-                process = Process(command)
-                stdout, stderr = process.get_output()
+                if not any(os.path.exists(os.path.normpath(r)) for r in HASHCAT_RULE_FILES):
+                    Color.pl('{!} {O}No hashcat rule files found — install hashcat rules package{W}')
+                    Color.pl('{!} {O}  Try: sudo apt install hashcat{W}')
 
-                # Check for errors first
-                if 'No hashes loaded' in stdout or 'No hashes loaded' in stderr:
-                    continue  # No valid hashes to crack
+            else:
+                Color.pl('{!} {O}No wordlist set — skipping Stage 1 & 2{W}')
+                Color.pl('{!} {O}  Use --dict /path/to/wordlist.txt{W}')
 
-                if ':' not in stdout:
-                    continue  # No cracked results
+            # ── Stage 3: Mask attack (brute-force smart patterns) ───────────
+            Color.pl('{+} {C}[Stage 3/3] Mask attack (common WPA patterns)...{W}')
+            for mask_name, mask in WPA_MASKS:
+                Color.pl(f'{{+}} {{C}}  Trying mask: {{G}}{mask_name}{{W}} ({mask})')
+                cmd = Hashcat._build_base_command(
+                    hashcat_mode, hash_file, attack_mode='3',
+                    extra_args=[mask]
+                )
+                key = Hashcat._run_hashcat_and_parse(cmd, show_command)
+                if key:
+                    Color.pl(f'{{+}} {{G}}Password found via mask ({mask_name})!{{W}}')
+                    return key
 
-                # Parse the key from hashcat output
-                # Expected format: hash:password
-                lines = stdout.strip().split('\n')
-                for line in lines:
-                    if ':' in line and not line.startswith('The plugin') and 'hashcat.net' not in line:
-                        # Take the last part after the last colon as the password
-                        parts = line.split(':')
-                        if len(parts) >= 2:
-                            key = parts[-1].strip()
-                            if key and len(key) > 0:
-                                break
-                else:
-                    continue
-                break
+            return None
 
-            return key
         finally:
-            # Cleanup temporary hash file
+            # Always clean up the temporary hash file
             if hash_file and os.path.exists(hash_file):
                 try:
                     os.remove(hash_file)
-                    if Configuration.verbose > 1:
-                        Color.pl('{!} {O}Cleaned up temporary hash file{W}')
                 except OSError as e:
                     if Configuration.verbose > 0:
                         Color.pl('{!} {O}Warning: Could not remove hash file: %s{W}' % str(e))
@@ -99,42 +210,60 @@ class Hashcat(Dependency):
     @staticmethod
     def crack_pmkid(pmkid_file, verbose=False):
         """
-        Cracks a given pmkid_file using the PMKID/WPA2 attack (-m 22000)
+        Cracks a PMKID hash file using a multi-stage pipeline:
+          Stage 1 — Plain wordlist
+          Stage 2 — Rule-based mutations (best64, rockyou-30000, dive, etc.)
+          Stage 3 — Mask attack (numeric/alphanumeric patterns)
         Returns:
-            Key (str) if found; `None` if not found.
+            Key (str) if found; None if not found.
         """
+        show_command = verbose
+        hashcat_mode = '22000'
 
-        # Run hashcat once normally, then with --show if it failed
-        # To catch cases where the password is already in the pot file.
-        for additional_arg in ([], ['--show']):
-            command = [
-                'hashcat',
-                '--quiet',      # Only output the password if found.
-                '-m', '22000',  # WPA-PMKID-PBKDF2
-                '-a', '0',      # Wordlist attack-mode
-                pmkid_file,
-                Configuration.wordlist,
-                '-w', '3'
-            ]
-            if Hashcat.should_use_force():
-                command.append('--force')
-            command.extend(additional_arg)
-            if verbose and additional_arg == []:
-                Color.pl(f'{{+}} {{D}}Running: {{W}}{{P}}{" ".join(command)}{{W}}')
+        # ── Stage 1: Plain wordlist ─────────────────────────────────────────
+        if Configuration.wordlist and os.path.exists(Configuration.wordlist):
+            Color.pl('{+} {C}[PMKID Stage 1/3] Wordlist attack...{W}')
+            cmd = Hashcat._build_base_command(
+                hashcat_mode, pmkid_file,
+                extra_args=[Configuration.wordlist]
+            )
+            key = Hashcat._run_hashcat_and_parse(cmd, show_command)
+            if key:
+                return key
 
-            # TODO: Check status of hashcat (%); it's impossible with --quiet
+            # ── Stage 2: Rule-based mutations ──────────────────────────────
+            Color.pl('{+} {C}[PMKID Stage 2/3] Rule-based attack...{W}')
+            for rule_file in HASHCAT_RULE_FILES:
+                rule_path = os.path.normpath(rule_file)
+                if not os.path.exists(rule_path):
+                    continue
+                rule_name = os.path.basename(rule_path)
+                Color.pl(f'{{+}} {{C}}  Rule: {{G}}{rule_name}{{W}}')
+                cmd = Hashcat._build_base_command(
+                    hashcat_mode, pmkid_file,
+                    extra_args=['-r', rule_path, Configuration.wordlist]
+                )
+                key = Hashcat._run_hashcat_and_parse(cmd, show_command)
+                if key:
+                    Color.pl(f'{{+}} {{G}}PMKID cracked via rules ({rule_name})!{{W}}')
+                    return key
+        else:
+            Color.pl('{!} {O}No wordlist — skipping PMKID Stage 1 & 2{W}')
 
-            hashcat_proc = Process(command)
-            hashcat_proc.wait()
-            stdout = hashcat_proc.stdout()
+        # ── Stage 3: Mask attack ────────────────────────────────────────────
+        Color.pl('{+} {C}[PMKID Stage 3/3] Mask attack...{W}')
+        for mask_name, mask in WPA_MASKS:
+            Color.pl(f'{{+}} {{C}}  Mask: {{G}}{mask_name}{{W}} ({mask})')
+            cmd = Hashcat._build_base_command(
+                hashcat_mode, pmkid_file, attack_mode='3',
+                extra_args=[mask]
+            )
+            key = Hashcat._run_hashcat_and_parse(cmd, show_command)
+            if key:
+                Color.pl(f'{{+}} {{G}}PMKID cracked via mask ({mask_name})!{{W}}')
+                return key
 
-            if ':' not in stdout:
-                # Failed
-                continue
-            else:
-                # Hashcat PMKID output format: hash*bssid*station*essid:password
-                # We only want the password (last part after the last colon)
-                return stdout.strip().split(':')[-1]
+        return None
 
 
 class HcxDumpTool(Dependency):

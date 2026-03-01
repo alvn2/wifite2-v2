@@ -188,75 +188,83 @@ class AttackWPA(Attack):
             return self._extracted_from_run_30(
                 '{+} Not cracking handshake because {C}skip-crack{W} was used{W}'
             )
-        # Check wordlist
-        if Configuration.wordlist is None:
-            return self._extracted_from_run_30(
-                '{!} {O}Not cracking handshake because wordlist ({R}--dict{O}) is not set'
-            )
-        elif not os.path.exists(Configuration.wordlist):
-            Color.pl('{!} {O}Not cracking handshake because wordlist {R}%s{O} was not found' % Configuration.wordlist)
-            self.success = False
-            return False
 
-        # Note: target_is_wpa3_sae already determined above for upload
-        # For transition mode networks, check if we actually captured a SAE handshake
-        # or a WPA2 handshake. Old .cap files from airodump-ng contain WPA2 handshakes.
-        # Only .pcapng files from hcxdumptool contain SAE handshakes.
+        # ── Validate wordlist (reject tiny/broken files instantly) ────────────
+        from ..util.smart_crack import SmartCrack
+        if Configuration.wordlist is not None:
+            valid, reason = SmartCrack.validate_wordlist(Configuration.wordlist)
+            if not valid:
+                Color.pl('{!} {O}Wordlist problem: {R}%s{W}' % reason)
+                Color.pl('{!} {O}Skipping wordlist, will rely on mask + quick-crack{W}')
 
-        cracker = "Hashcat" # Default to Hashcat
-        # TODO: Potentially add a fallback or user choice for aircrack-ng for non-SAE?
-        # For now, transitioning WPA/WPA2 cracking to Hashcat as well for consistency,
-        # as Hashcat mode 22000 (hccapx) is generally preferred over aircrack-ng.
-        # Aircrack.crack_handshake might be removed or kept for WEP only in future.
+        hs_type = 'WPA3-SAE' if target_is_wpa3_sae else 'WPA/WPA2'
+        wordlist_name = os.path.split(Configuration.wordlist)[-1] if Configuration.wordlist else 'none'
+        Color.pl(f'\n{{+}} {{C}}Cracking {hs_type} handshake (Hashcat multi-stage pipeline){{W}}')
 
-        wordlist_name = os.path.split(Configuration.wordlist)[-1] if Configuration.wordlist else "default wordlist"
-        crack_msg = f'Cracking {"WPA3-SAE" if target_is_wpa3_sae else "WPA/WPA2"} Handshake: Running {cracker} with {wordlist_name} wordlist'
-        
-        Color.pl(f'\n{{+}} {{C}}{crack_msg}{{W}}')
-        
-        # Update TUI view if available
         if self.view:
-            self.view.add_log(crack_msg)
+            self.view.add_log(f'Starting crack: {hs_type}')
             self.view.update_progress({
-                'status': f'Cracking with {cracker}...',
+                'status': 'Starting cracking pipeline...',
                 'metrics': {
-                    'Cracker': cracker,
+                    'Cracker': 'Hashcat',
                     'Wordlist': wordlist_name,
-                    'Type': 'WPA3-SAE' if target_is_wpa3_sae else 'WPA/WPA2'
+                    'Type': hs_type
                 }
             })
 
+        key = None
         try:
-            key = Hashcat.crack_handshake(handshake, target_is_wpa3_sae, show_command=Configuration.verbose > 1)
-        except ValueError as e: # Catch errors from hash file generation (e.g. bad capture)
-            error_msg = f"Error during hash file generation for cracking: {e}"
-            Color.pl(f"[!] {error_msg}")
+            # ── Stage 0: Smart quick-crack (ESSID + vendor defaults) ──────────
+            # Build hash file first so we can reuse it across stages
+            from ..tools.hashcat import Hashcat, HcxPcapngTool
+            hash_file = HcxPcapngTool.generate_hash_file(
+                handshake, target_is_wpa3_sae,
+                show_command=Configuration.verbose > 1
+            )
+
+            if hash_file:
+                Color.pl('{+} {C}[Stage 0/3] Quick-crack: ESSID + vendor defaults...{W}')
+                key = SmartCrack.quick_crack(
+                    hash_file, '22000',
+                    self.target.essid, self.target.bssid,
+                    show_command=Configuration.verbose > 1
+                )
+                if key and os.path.exists(hash_file):
+                    try:
+                        os.remove(hash_file)
+                    except OSError:
+                        pass
+
+            # ── Stages 1-3: Full hashcat pipeline (wordlist → rules → masks) ──
+            if not key:
+                key = Hashcat.crack_handshake(
+                    handshake, target_is_wpa3_sae,
+                    show_command=Configuration.verbose > 1
+                )
+
+        except ValueError as e:
+            error_msg = f'Error during cracking: {e}'
+            Color.pl(f'[!] {error_msg}')
             if self.view:
                 self.view.add_log(error_msg)
             key = None
 
         if key is None:
-            fail_msg = f"Failed to crack handshake: {wordlist_name} did not contain password"
-            Color.pl(f"{{!}} {{R}}{fail_msg}{{W}}")
+            fail_msg = f'Cracking failed — password not found in wordlist, rules, or masks'
+            Color.pl(f'{{!}} {{R}}{fail_msg}{{W}}')
             if self.view:
                 self.view.add_log(fail_msg)
-                self.view.update_progress({
-                    'status': 'Cracking failed',
-                    'progress': 0.0
-                })
+                self.view.update_progress({'status': 'Cracking failed', 'progress': 0.0})
             self.success = False
         else:
-            success_msg = f"Cracked {'WPA3-SAE' if target_is_wpa3_sae else 'WPA/WPA2'} Handshake Key: {key}"
-            Color.pl(f"[+] {success_msg}\n")
+            success_msg = f'Cracked {hs_type} Handshake Key: {key}'
+            Color.pl(f'[+] {success_msg}\n')
             if self.view:
                 self.view.add_log(success_msg)
                 self.view.update_progress({
                     'status': 'Successfully cracked!',
                     'progress': 1.0,
-                    'metrics': {
-                        'Key': key,
-                        'Status': 'Success'
-                    }
+                    'metrics': {'Key': key, 'Status': 'Success'}
                 })
             self.crack_result = CrackResultWPA(handshake.bssid, handshake.essid, handshake.capfile, key)
             self.crack_result.dump()

@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wifite2 — Live Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <style>
+    /* ─── Design Tokens ────────────────────────────────────────────────── */
+    :root {
+      --bg:        #0a0c10;
+      --bg2:       #111420;
+      --bg3:       #1a1e2e;
+      --card:      #141824;
+      --border:    rgba(99,102,241,0.18);
+      --accent:    #6366f1;
+      --accent2:   #8b5cf6;
+      --green:     #10b981;
+      --yellow:    #f59e0b;
+      --red:       #ef4444;
+      --cyan:      #06b6d4;
+      --text:      #e2e8f0;
+      --text2:     #94a3b8;
+      --radius:    12px;
+      --font:      'Segoe UI', system-ui, sans-serif;
+    }
+
+    /* ─── Reset & Base ──────────────────────────────────────────────────── */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: var(--font); background: var(--bg); color: var(--text); }
+
+    /* ─── Scrollbar ─────────────────────────────────────────────────────── */
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--bg2); }
+    ::-webkit-scrollbar-thumb { background: var(--accent); border-radius: 3px; }
+
+    /* ─── Layout ────────────────────────────────────────────────────────── */
+    .app { display: grid; grid-template-rows: 56px 1fr; height: 100vh; }
+
+    /* ─── Header ─────────────────────────────────────────────────────────── */
+    header {
+      display: flex; align-items: center; gap: 16px;
+      padding: 0 20px;
+      background: var(--bg2);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(12px);
+    }
+    .logo { font-size: 1rem; font-weight: 700; letter-spacing: 2px; color: var(--accent); }
+    .logo span { color: var(--text); }
+    .badge {
+      padding: 2px 10px; border-radius: 99px; font-size: 11px; font-weight: 600;
+      background: rgba(99,102,241,0.15); color: var(--accent); border: 1px solid var(--accent);
+    }
+    .spacer { flex: 1; }
+    .status-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: var(--green); box-shadow: 0 0 8px var(--green);
+      animation: pulse 2s infinite;
+    }
+    .status-dot.inactive { background: var(--red); box-shadow: 0 0 8px var(--red); animation: none; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+    .status-text { font-size: 12px; color: var(--text2); }
+    #uptime { color: var(--cyan); font-size: 12px; font-family: monospace; }
+
+    /* ─── Main Grid ──────────────────────────────────────────────────────── */
+    .main { display: grid; grid-template-columns: 1fr 380px; gap: 0; overflow: hidden; }
+
+    /* ─── Panels ─────────────────────────────────────────────────────────── */
+    .panel {
+      display: flex; flex-direction: column;
+      overflow: hidden;
+      border-right: 1px solid var(--border);
+    }
+    .panel:last-child { border-right: none; }
+
+    .panel-header {
+      display: flex; align-items: center; gap: 10px;
+      padding: 12px 18px;
+      background: var(--bg2);
+      border-bottom: 1px solid var(--border);
+      font-size: 12px; font-weight: 700; letter-spacing: 1px;
+      text-transform: uppercase; color: var(--text2);
+    }
+    .panel-header .count {
+      margin-left: auto; font-size: 11px;
+      background: rgba(99,102,241,0.2); color: var(--accent);
+      padding: 1px 8px; border-radius: 99px;
+    }
+
+    .panel-body { flex: 1; overflow-y: auto; padding: 12px; }
+
+    /* ─── Stats Bar ───────────────────────────────────────────────────────── */
+    .stats-bar {
+      display: grid; grid-template-columns: repeat(4, 1fr);
+      gap: 1px; background: var(--border);
+      border-bottom: 1px solid var(--border);
+    }
+    .stat {
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 10px; background: var(--bg2);
+      gap: 2px; text-align: center;
+    }
+    .stat-value { font-size: 1.4rem; font-weight: 700; color: var(--accent); }
+    .stat-label { font-size: 10px; color: var(--text2); text-transform: uppercase; letter-spacing: 1px; }
+
+    /* ─── Target Cards ────────────────────────────────────────────────────── */
+    .target-list { display: flex; flex-direction: column; gap: 8px; }
+
+    .target-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 16px;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      position: relative;
+      overflow: hidden;
+    }
+    .target-card::before {
+      content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+      background: var(--accent);
+      border-radius: 3px 0 0 3px;
+      opacity: 0; transition: opacity 0.18s;
+    }
+    .target-card:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 4px 20px rgba(99,102,241,0.15); }
+    .target-card:hover::before { opacity: 1; }
+    .target-card.attacking { border-color: var(--yellow); background: rgba(245,158,11,0.05); }
+    .target-card.cracked  { border-color: var(--green); background: rgba(16,185,129,0.05); }
+
+    .target-header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+    .target-essid { font-weight: 700; font-size: 0.95rem; color: var(--text); flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .target-enc { font-size: 10px; font-weight: 700; padding: 2px 8px; border-radius: 99px; }
+    .enc-wpa3 { background: rgba(99,102,241,0.2); color: var(--accent2); }
+    .enc-wpa2 { background: rgba(6,182,212,0.2); color: var(--cyan); }
+    .enc-wep  { background: rgba(239,68,68,0.2);  color: var(--red); }
+    .enc-wpa  { background: rgba(245,158,11,0.2); color: var(--yellow); }
+
+    .target-meta { display: flex; gap: 16px; flex-wrap: wrap; }
+    .meta-item { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text2); }
+    .meta-item .icon { font-size: 12px; }
+
+    .signal-bar { 
+      display: flex; align-items: flex-end; gap: 2px; height: 14px;
+    }
+    .signal-bar span { 
+      display: block; width: 3px; background: var(--text2); border-radius: 1px;
+      transition: background 0.3s;
+    }
+
+    .target-actions { display: flex; gap: 6px; margin-top: 10px; }
+    .btn {
+      padding: 5px 14px; border-radius: 6px; border: none;
+      font-size: 11px; font-weight: 600; cursor: pointer;
+      transition: all 0.15s; letter-spacing: 0.5px;
+    }
+    .btn-attack { background: var(--accent); color: white; }
+    .btn-attack:hover { background: var(--accent2); transform: scale(1.04); }
+    .btn-pmkid  { background: rgba(6,182,212,0.2); color: var(--cyan); border: 1px solid var(--cyan); }
+    .btn-pmkid:hover { background: rgba(6,182,212,0.35); }
+
+    /* ─── Right Panel: Tabs ────────────────────────────────────────────────── */
+    .right-panel { display: grid; grid-template-rows: auto auto 1fr; }
+
+    .tabs { display: flex; background: var(--bg2); border-bottom: 1px solid var(--border); }
+    .tab {
+      flex: 1; padding: 10px 4px; text-align: center;
+      font-size: 11px; font-weight: 600; letter-spacing: 0.5px;
+      text-transform: uppercase; color: var(--text2);
+      cursor: pointer; border-bottom: 2px solid transparent;
+      transition: all 0.15s;
+    }
+    .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+    .tab-content { display: none; flex: 1; overflow: hidden; flex-direction: column; }
+    .tab-content.active { display: flex; }
+
+    /* ─── Log Terminal ─────────────────────────────────────────────────────── */
+    .terminal {
+      flex: 1; padding: 12px; overflow-y: auto;
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 11px; line-height: 1.6;
+      background: var(--bg);
+    }
+    .log-line { display: flex; gap: 8px; margin-bottom: 2px; }
+    .log-time { color: var(--text2); flex-shrink: 0; }
+    .log-msg  { color: var(--text); }
+    .log-line.warn  .log-msg { color: var(--yellow); }
+    .log-line.error .log-msg { color: var(--red); }
+    .log-line.success .log-msg { color: var(--green); }
+    .log-line.info .log-msg { color: var(--cyan); }
+
+    /* ─── Results ──────────────────────────────────────────────────────────── */
+    .result-card {
+      background: rgba(16,185,129,0.08);
+      border: 1px solid var(--green);
+      border-radius: var(--radius); padding: 12px 14px; margin-bottom: 8px;
+    }
+    .result-essid { font-weight: 700; color: var(--green); margin-bottom: 6px; }
+    .result-pw {
+      font-family: monospace; font-size: 13px; color: var(--text);
+      background: var(--bg3); padding: 6px 10px; border-radius: 6px;
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .copy-btn { font-size: 10px; color: var(--accent); cursor: pointer; border: none; background: none; }
+    .copy-btn:hover { color: var(--accent2); }
+    .result-meta { font-size: 10px; color: var(--text2); margin-top: 6px; }
+
+    /* ─── Active Attack ────────────────────────────────────────────────────── */
+    .attack-card {
+      background: rgba(245,158,11,0.07);
+      border: 1px solid var(--yellow);
+      border-radius: var(--radius); padding: 12px 14px; margin-bottom: 8px;
+    }
+    .attack-essid { font-weight: 700; color: var(--yellow); margin-bottom: 6px; }
+    .attack-type { font-size: 11px; color: var(--text2); margin-bottom: 8px; }
+    .progress-bar { height: 4px; background: rgba(245,158,11,0.2); border-radius: 2px; overflow: hidden; }
+    .progress-fill { height: 100%; background: var(--yellow); border-radius: 2px; transition: width 0.5s ease; }
+
+    /* ─── WS Status ────────────────────────────────────────────────────────── */
+    .ws-indicator {
+      position: fixed; bottom: 12px; right: 12px;
+      display: flex; align-items: center; gap: 6px;
+      background: var(--bg3); border: 1px solid var(--border);
+      border-radius: 99px; padding: 4px 12px; font-size: 11px; color: var(--text2);
+    }
+
+    /* ─── Scan Button ──────────────────────────────────────────────────────── */
+    .scan-controls { display: flex; gap: 8px; padding: 10px 12px; background: var(--bg2); border-bottom: 1px solid var(--border); }
+    .btn-scan-start { background: var(--green); color: white; flex: 1; padding: 8px; border-radius: 8px; font-size: 12px; font-weight: 700; }
+    .btn-scan-stop  { background: rgba(239,68,68,0.2); color: var(--red); border: 1px solid var(--red); flex: 1; padding: 8px; border-radius: 8px; font-size: 12px; font-weight: 700; }
+    .btn-scan-start:hover { transform: scale(1.02); }
+    .btn-scan-stop:hover  { background: rgba(239,68,68,0.35); }
+
+    /* ─── Empty State ──────────────────────────────────────────────────────── */
+    .empty { text-align: center; padding: 40px 20px; color: var(--text2); font-size: 13px; }
+    .empty .icon { font-size: 2.5rem; margin-bottom: 12px; }
+
+    /* ─── Glow animation for cracked ──────────────────────────────────────── */
+    @keyframes crack-glow { 0%,100%{box-shadow:0 0 0 rgba(16,185,129,0)} 50%{box-shadow:0 0 20px rgba(16,185,129,0.4)} }
+    .cracked { animation: crack-glow 1.5s ease 3; }
+
+    /* ─── Responsive ───────────────────────────────────────────────────────── */
+    @media (max-width: 768px) {
+      .main { grid-template-columns: 1fr; }
+      .right-panel { display: none; }
+      .stats-bar { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+<div class="app">
+
+  <!-- Header -->
+  <header>
+    <div class="logo">WIFITE<span>2</span></div>
+    <div class="badge">2026</div>
+    <div class="spacer"></div>
+    <span id="uptime">00:00:00</span>
+    <div class="status-dot inactive" id="ws-dot"></div>
+    <div class="status-text" id="ws-text">Connecting...</div>
+  </header>
+
+  <div class="main">
+    <!-- Left: target list -->
+    <div class="panel">
+      <div class="stats-bar">
+        <div class="stat"><div class="stat-value" id="stat-targets">0</div><div class="stat-label">Targets</div></div>
+        <div class="stat"><div class="stat-value" id="stat-attacks">0</div><div class="stat-label">Attacking</div></div>
+        <div class="stat"><div class="stat-value" id="stat-cracked" style="color:var(--green)">0</div><div class="stat-label">Cracked</div></div>
+        <div class="stat"><div class="stat-value" id="stat-iface" style="font-size:.8rem;color:var(--cyan)">—</div><div class="stat-label">Interface</div></div>
+      </div>
+      <div class="scan-controls">
+        <button class="btn btn-scan-start" onclick="api('POST','/api/scan/start')">▶ Start Scan</button>
+        <button class="btn btn-scan-stop"  onclick="api('POST','/api/scan/stop')">■ Stop</button>
+      </div>
+      <div class="panel-header">
+        📡 Networks
+        <span class="count" id="target-count">0</span>
+      </div>
+      <div class="panel-body">
+        <div class="target-list" id="target-list">
+          <div class="empty"><div class="icon">📡</div>No networks found yet.<br>Start a scan to discover targets.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right: tabs -->
+    <div class="panel right-panel">
+      <div class="tabs">
+        <div class="tab active" onclick="switchTab('attacks')">⚡ Active</div>
+        <div class="tab" onclick="switchTab('results')">🔑 Cracked</div>
+        <div class="tab" onclick="switchTab('logs')">📋 Logs</div>
+      </div>
+
+      <!-- Attacks tab -->
+      <div class="tab-content active" id="tab-attacks">
+        <div class="panel-header">Active Attacks <span class="count" id="attacks-count">0</span></div>
+        <div class="panel-body" id="attacks-list">
+          <div class="empty"><div class="icon">🎯</div>No attacks running.</div>
+        </div>
+      </div>
+
+      <!-- Results tab -->
+      <div class="tab-content" id="tab-results">
+        <div class="panel-header">Cracked Passwords <span class="count" id="results-count">0</span></div>
+        <div class="panel-body" id="results-list">
+          <div class="empty"><div class="icon">🔑</div>No passwords cracked yet.</div>
+        </div>
+      </div>
+
+      <!-- Logs tab -->
+      <div class="tab-content" id="tab-logs">
+        <div class="terminal" id="log-terminal">
+          <div class="log-line info"><span class="log-time">--:--:--</span><span class="log-msg">Wifite2 dashboard initialized</span></div>
+        </div>
+      </div>
+    </div>
+  </div><!-- .main -->
+
+</div><!-- .app -->
+
+<!-- WS indicator -->
+<div class="ws-indicator" id="ws-indicator">
+  <div class="status-dot inactive" id="ws-dot2"></div>
+  <span id="ws-label">WebSocket</span>
+</div>
+
+<script>
+// ─── State ────────────────────────────────────────────────────────────────────
+const state = { targets: [], active_attacks: [], results: [], uptime: 0 };
+let ws = null;
+let startTs = Date.now();
+let uptimeInterval = null;
+
+// ─── WebSocket ────────────────────────────────────────────────────────────────
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+  ws.onopen = () => {
+    setWsStatus(true);
+    appendLog('Connected to Wifite2 backend', 'info');
+  };
+
+  ws.onclose = () => {
+    setWsStatus(false);
+    appendLog('Connection lost — reconnecting in 3s...', 'warn');
+    setTimeout(connectWS, 3000);
+  };
+
+  ws.onerror = () => setWsStatus(false);
+
+  ws.onmessage = (evt) => {
+    const msg = JSON.parse(evt.data);
+    handleMessage(msg);
+  };
+}
+
+function handleMessage(msg) {
+  switch (msg.type) {
+    case 'snapshot':
+      applySnapshot(msg.data);
+      break;
+    case 'targets':
+      state.targets = msg.data;
+      renderTargets();
+      break;
+    case 'attack_started':
+      state.active_attacks.push(msg.data);
+      renderAttacks();
+      break;
+    case 'attack_progress':
+      const atk = state.active_attacks.find(a => a.bssid === msg.data.bssid);
+      if (atk) { atk.progress = msg.data.progress; atk.status = msg.data.status; }
+      renderAttacks();
+      break;
+    case 'attack_finished':
+      state.active_attacks = state.active_attacks.filter(a => a.bssid !== msg.data.bssid);
+      if (msg.data.cracked && msg.data.password) {
+        appendLog(`🔑 CRACKED: ${msg.data.bssid} → ${msg.data.password}`, 'success');
+        loadResults();
+      }
+      renderAttacks();
+      break;
+    case 'log':
+      appendLog(msg.data.message, msg.data.level);
+      break;
+    case 'ping':
+      ws.send(JSON.stringify({ type: 'ping' }));
+      break;
+  }
+}
+
+function applySnapshot(data) {
+  state.targets = data.targets || [];
+  state.active_attacks = data.active_attacks || [];
+  state.results = data.results || [];
+  if (data.interface) document.getElementById('stat-iface').textContent = data.interface;
+  if (data.uptime) startTs = Date.now() - data.uptime * 1000;
+  (data.logs || []).forEach(l => appendLog(l.message, l.level));
+  renderTargets();
+  renderAttacks();
+  renderResults();
+}
+
+// ─── Rendering ────────────────────────────────────────────────────────────────
+function renderTargets() {
+  const list = document.getElementById('target-list');
+  document.getElementById('target-count').textContent = state.targets.length;
+  document.getElementById('stat-targets').textContent = state.targets.length;
+
+  if (!state.targets.length) {
+    list.innerHTML = '<div class="empty"><div class="icon">📡</div>No networks found yet.<br>Start a scan to discover targets.</div>';
+    return;
+  }
+
+  // Sort by signal strength (strongest first)
+  const targets = [...state.targets].sort((a, b) => (b.signal || -100) - (a.signal || -100));
+
+  list.innerHTML = targets.map(t => {
+    const encClass = t.encryption.includes('WPA3') ? 'enc-wpa3'
+                   : t.encryption.includes('WPA2') ? 'enc-wpa2'
+                   : t.encryption.includes('WPA')  ? 'enc-wpa'
+                   : 'enc-wep';
+    const sig = t.signal || -100;
+    const sigBars = signalBars(sig);
+    const isAttacking = state.active_attacks.some(a => a.bssid === t.bssid);
+    const isCracked = state.results.some(r => r.bssid === t.bssid);
+
+    return `<div class="target-card ${isAttacking?'attacking':''} ${isCracked?'cracked':''}" id="tc-${t.bssid.replace(/:/g,'')}">
+      <div class="target-header">
+        <div class="target-essid">${esc(t.essid || '<Hidden SSID>')}</div>
+        <span class="target-enc ${encClass}">${esc(t.encryption)}</span>
+      </div>
+      <div class="target-meta">
+        <div class="meta-item"><span class="icon">📻</span>CH ${esc(t.channel)}</div>
+        <div class="meta-item"><span class="icon">👤</span>${t.clients} client${t.clients!==1?'s':''}</div>
+        <div class="meta-item"><span class="icon">📶</span>${sig}dBm ${sigBars}</div>
+        ${t.wps && t.wps !== 'None' ? `<div class="meta-item"><span class="icon">🔧</span>WPS</div>` : ''}
+        ${isCracked ? `<div class="meta-item" style="color:var(--green)"><span class="icon">🔑</span>CRACKED</div>` : ''}
+      </div>
+      <div class="target-actions">
+        <button class="btn btn-attack" onclick="attackTarget('${t.bssid}','${esc(t.essid)}')">⚡ Attack All</button>
+        <button class="btn btn-pmkid"  onclick="attackPMKID('${t.bssid}','${esc(t.essid)}')">🔇 PMKID</button>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderAttacks() {
+  const list = document.getElementById('attacks-list');
+  document.getElementById('attacks-count').textContent = state.active_attacks.length;
+  document.getElementById('stat-attacks').textContent = state.active_attacks.length;
+
+  if (!state.active_attacks.length) {
+    list.innerHTML = '<div class="empty"><div class="icon">🎯</div>No attacks running.</div>';
+    return;
+  }
+  list.innerHTML = state.active_attacks.map(a => `
+    <div class="attack-card">
+      <div class="attack-essid">${esc(a.essid || a.bssid)}</div>
+      <div class="attack-type">${esc(a.attack_type || 'WPA')} — ${esc(a.status || 'Running')}</div>
+      <div class="progress-bar"><div class="progress-fill" style="width:${(a.progress||0)*100}%"></div></div>
+    </div>`).join('');
+}
+
+function renderResults() {
+  const list = document.getElementById('results-list');
+  document.getElementById('results-count').textContent = state.results.length;
+  document.getElementById('stat-cracked').textContent = state.results.length;
+
+  if (!state.results.length) {
+    list.innerHTML = '<div class="empty"><div class="icon">🔑</div>No passwords cracked yet.</div>';
+    return;
+  }
+  list.innerHTML = state.results.map(r => `
+    <div class="result-card cracked">
+      <div class="result-essid">🔑 ${esc(r.essid || r.bssid)}</div>
+      <div class="result-pw">
+        <span id="pw-${r.bssid.replace(/:/g,'')}">${esc(r.password || '?')}</span>
+        <button class="copy-btn" onclick="copy('${esc(r.password||'')}',this)">Copy</button>
+      </div>
+      <div class="result-meta">${esc(r.bssid)} · ${esc(r.attack_type||'?')} · ${esc((r.finished_at||r.started_at||'').slice(11,19))}</div>
+    </div>`).join('');
+}
+
+// ─── Log ──────────────────────────────────────────────────────────────────────
+function appendLog(msg, level='info') {
+  const term = document.getElementById('log-terminal');
+  const now = new Date().toTimeString().slice(0,8);
+  const div = document.createElement('div');
+  div.className = `log-line ${level}`;
+  div.innerHTML = `<span class="log-time">${now}</span><span class="log-msg">${esc(msg)}</span>`;
+  term.appendChild(div);
+  // Keep last 200 lines
+  while (term.children.length > 200) term.removeChild(term.firstChild);
+  term.scrollTop = term.scrollHeight;
+}
+
+// ─── Actions ──────────────────────────────────────────────────────────────────
+function attackTarget(bssid, essid) {
+  appendLog(`Queuing attack: ${essid} (${bssid})`, 'info');
+  api('POST', `/api/attack/${bssid}`, { attack_type: 'all' });
+}
+function attackPMKID(bssid, essid) {
+  appendLog(`Queuing PMKID attack: ${essid} (${bssid})`, 'info');
+  api('POST', `/api/attack/${bssid}`, { attack_type: 'pmkid' });
+}
+
+async function api(method, path, body) {
+  try {
+    const resp = await fetch(path, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return await resp.json();
+  } catch (e) {
+    appendLog(`API error: ${e}`, 'error');
+  }
+}
+
+async function loadResults() {
+  const data = await api('GET', '/api/results');
+  if (data) { state.results = data.results || []; renderResults(); }
+}
+
+// ─── Utilities ────────────────────────────────────────────────────────────────
+function esc(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function signalBars(dbm) {
+  const levels = dbm >= -50 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : 1;
+  const colors = ['var(--red)','var(--yellow)','var(--cyan)','var(--green)'];
+  const heights = ['4px','7px','10px','14px'];
+  return `<div class="signal-bar">
+    ${[0,1,2,3].map(i => `<span style="height:${heights[i]};background:${i<levels?colors[levels-1]:'var(--bg3)'}"></span>`).join('')}
+  </div>`;
+}
+
+function copy(text, btn) {
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 2000);
+  });
+}
+
+function setWsStatus(connected) {
+  ['ws-dot','ws-dot2'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.className = `status-dot${connected?'':' inactive'}`;
+  });
+  document.getElementById('ws-text').textContent = connected ? 'Live' : 'Offline';
+  document.getElementById('ws-label').textContent = connected ? 'Live' : 'Offline';
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((t,i) => {
+    const names = ['attacks','results','logs'];
+    t.classList.toggle('active', names[i] === name);
+  });
+  document.querySelectorAll('.tab-content').forEach(c => {
+    c.classList.toggle('active', c.id === `tab-${name}`);
+  });
+}
+
+// ─── Uptime clock ─────────────────────────────────────────────────────────────
+function updateUptime() {
+  const elapsed = Math.floor((Date.now() - startTs) / 1000);
+  const h = String(Math.floor(elapsed / 3600)).padStart(2,'0');
+  const m = String(Math.floor((elapsed % 3600) / 60)).padStart(2,'0');
+  const s = String(elapsed % 60).padStart(2,'0');
+  document.getElementById('uptime').textContent = `${h}:${m}:${s}`;
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', () => {
+  connectWS();
+  uptimeInterval = setInterval(updateUptime, 1000);
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,57 @@
+# Wifite2 custom hashcat rules
+# These target the most common WPA password mutation patterns.
+# Format: each line is one hashcat rule (see hashcat wiki for syntax).
+
+# ─── Case manipulations ───────────────────────────────────────────────────────
+u           # ALL UPPERCASE (PASSWORD)
+l           # all lowercase (password)
+c           # Capitalize first letter (Password)
+C           # lowercase first + uppercase rest (pASSWORD)
+t           # toggle ALL case (pASSWORD → Password)
+T0          # toggle case of first char
+
+# ─── Append common suffixes ───────────────────────────────────────────────────
+$1          # append 1
+$2          # append 2
+$3          # append 3
+$!          # append !
+$@          # append @
+$#          # append #
+$1$2$3      # append 123
+$1$2$3$4    # append 1234
+$2$0$2$3    # append 2023
+$2$0$2$4    # append 2024
+$2$0$2$5    # append 2025
+
+# ─── Prepend common prefixes ──────────────────────────────────────────────────
+^1^2^3      # prepend 123
+^!          # prepend !
+^@          # prepend @
+
+# ─── Combos: capitalize + append digit ───────────────────────────────────────
+c $1        # Password1
+c $2$3      # Password23
+c $1$2$3    # Password123
+c $!        # Password!
+c $2$0$2$4  # Password2024
+
+# ─── Duplicate password ───────────────────────────────────────────────────────
+d           # passwordpassword 
+p2          # passwordpassword (same as d)
+
+# ─── Reverse the password ─────────────────────────────────────────────────────
+r           # drowssap
+
+# ─── Leet speak mutations ─────────────────────────────────────────────────────
+sa4         # replace a→4 (p4ssword)
+se3         # replace e→3 (passw3rd)
+so0         # replace o→0 (passw0rd)
+si1         # replace i→1 (pass1word)
+ss5         # replace s→5 (pa55word)
+st7         # replace t→7 (pass7word)
+
+# ─── Common substitution combos ───────────────────────────────────────────────
+sa4 se3     # p4ssw3rd
+sa4 so0     # p4ssw0rd
+sa4 se3 so0 # p4ssw0rd
+c sa@ se3   # P@ssw3rd style
